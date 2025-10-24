@@ -1,0 +1,15 @@
+
+services:
+  api:
+    build: ./backend
+    environment:
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma3:4b-it-qat}
+      - DATA_DIR=/data
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/app:/app/app
+      - ./data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
