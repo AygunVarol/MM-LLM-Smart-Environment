@@ -18,7 +18,6 @@ def _read_one(path: str) -> pd.DataFrame:
         fname = os.path.basename(path).lower()
         m = re.match(r"(\w+)_measurements_iaq_1h_avg\.csv", fname)
         loc = m.group(1) if m else "unknown"
-        loc = loc.replace("hallway", "office hallway") if loc=="hallway" else loc
         df["location"] = loc
     df["location"] = df["location"].astype(str).str.lower()
     return df

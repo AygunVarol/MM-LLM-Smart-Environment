@@ -6,10 +6,13 @@ from ..services.ollama_client import generate
 from ..services.kg_store import KGStore
 from io import BytesIO
 import base64, re
+from statistics import mean
+from typing import Any, Dict, List, Optional
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
 
 router = APIRouter()
 _df = load_dataframe()
@@ -21,6 +24,58 @@ SYSTEM_SQL = (
     "You are a data assistant that writes a single valid DuckDB SQL query to answer a question. "
     "Only output the SQL. Do not include explanations or code fences."
 )
+
+METRIC_LABEL_LOOKUP = {
+    "temperature_c": "temperature",
+    "humidity_rh": "humidity",
+    "pressure_hpa": "pressure",
+    "IAQ_proxy": "iaq score",
+    "gas_resistance_ohms": "gas resistance"
+}
+
+def _pervasive_status_for_results(columns: List[str], rows: List[List[Any]], parsed: Optional[Dict[str, Any]]):
+    if not columns or not rows:
+        return None
+    statuses = []
+    loc_raw = (parsed or {}).get("location")
+    loc_title = loc_raw.title() if isinstance(loc_raw, str) else None
+    for idx, col in enumerate(columns):
+        metric_label = METRIC_LABEL_LOOKUP.get(col)
+        if not metric_label:
+            continue
+        numeric_values: List[float] = []
+        for row in rows:
+            if idx >= len(row):
+                continue
+            val = row[idx]
+            if val is None:
+                continue
+            try:
+                numeric_values.append(float(val))
+            except (TypeError, ValueError):
+                continue
+        if not numeric_values:
+            continue
+        avg_val = mean(numeric_values)
+        status = "info"
+        rec = kg_store.recommended_range(metric_label)
+        rec_min = rec.get("min") if rec and "min" in rec else None
+        rec_max = rec.get("max") if rec and "max" in rec else None
+        if rec_min is not None and avg_val < rec_min:
+            status = "warn-low"
+        elif rec_max is not None and avg_val > rec_max:
+            status = "warn-high"
+        elif rec is not None:
+            status = "ok"
+        statuses.append({
+            "metric": col,
+            "status": status,
+            "mean_value": round(avg_val, 3),
+            "recommended_min": rec_min,
+            "recommended_max": rec_max,
+            "location": loc_title
+        })
+    return statuses or None
 
 @router.post("/data/ask", response_model=DataAskResponse)
 def ask_data(req: DataAskRequest):
@@ -40,7 +95,15 @@ def ask_data(req: DataAskRequest):
     if sql.lower().startswith("```"):
         sql = sql.split("```")[-2].strip() if "```" in sql else sql.replace("```", "").strip()
     cols, rows = _runner.safe_execute(sql)
-    return DataAskResponse(sql=sql, columns=cols, rows=rows, note="Executed with DuckDB over in-memory table 'iaq'.")
+    parsed = _parse_question(req.question)
+    statuses = _pervasive_status_for_results(cols, rows, parsed)
+    return DataAskResponse(
+        sql=sql,
+        columns=cols,
+        rows=rows,
+        note="Executed with DuckDB over in-memory table 'iaq'.",
+        pervasive_status=statuses
+    )
 
 # --- Plotting helpers ---
 def _parse_question(q: str):
@@ -51,7 +114,8 @@ def _parse_question(q: str):
         "humidity": "humidity_rh",
         "pressure": "pressure_hpa",
         "iaq": "IAQ_proxy",
-        "iaq score": "IAQ_proxy"
+        "iaq score": "IAQ_proxy",
+        "gas resistance": "gas_resistance_ohms"
     }
     metric = None
     for k, v in metric_map.items():
@@ -61,9 +125,9 @@ def _parse_question(q: str):
     date_from = dates[0] if dates else None
     date_to = dates[1] if len(dates) > 1 else None
     loc = None
-    for cand in ["kitchen","office","hallway","faculty area","office hallway"]:
+    for cand in ["kitchen","office","hallway"]:
         if cand in ql:
-            loc = "office hallway" if cand=="hallway" else cand
+            loc = cand
             break
     return {"metric": metric, "date_from": date_from, "date_to": date_to, "location": loc}
 
@@ -83,15 +147,36 @@ def plot_question(req: DataAskRequest):
         df = df[df["location"].str.lower().str.contains(parsed["location"])]
     if df.empty:
         raise HTTPException(404, "No data for your filters.")
+    df = df.sort_values("Date")
     fig, ax = plt.subplots(figsize=(7,3))
-    ax.plot(df["Date"], df[metric])
-    ax.set_xlabel("time"); ax.set_ylabel(metric)
+    ax.plot(df["Date"], df[metric], marker="o", linewidth=1.2)
+    ax.set_ylabel(metric)
+    locator = mdates.HourLocator(interval=1)
+    ax.xaxis.set_major_locator(locator)
+    formatter = mdates.ConciseDateFormatter(locator)
+    ax.xaxis.set_major_formatter(formatter)
+    loc_label = parsed["location"].title() if parsed["location"] else None
     if parsed["date_from"] and not parsed["date_to"]:
-        ax.set_title(f"{metric} on {parsed['date_from']}")
-    elif parsed["date_from"] and parsed["date_to"]:
-        ax.set_title(f"{metric} from {parsed['date_from']} to {parsed['date_to']}")
+        ax.set_xlabel(f"time on {parsed['date_from']}")
     else:
-        ax.set_title(metric)
+        ax.set_xlabel("time")
+    plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
+    metric_label_map = {
+        "temperature_c": "Temperature",
+        "humidity_rh": "Humidity",
+        "pressure_hpa": "Pressure",
+        "IAQ_proxy": "IAQ score"
+    }
+    metric_title = metric_label_map.get(metric, metric)
+    if parsed["date_from"] and not parsed["date_to"]:
+        base_title = f"{metric_title} on {parsed['date_from']}"
+    elif parsed["date_from"] and parsed["date_to"]:
+        base_title = f"{metric_title} from {parsed['date_from']} to {parsed['date_to']}"
+    else:
+        base_title = metric_title
+    if loc_label:
+        base_title += f" at {loc_label}"
+    ax.set_title(base_title)
     lookup = {"temperature_c":"temperature","humidity_rh":"humidity"}
     label = lookup.get(metric)
     if label:

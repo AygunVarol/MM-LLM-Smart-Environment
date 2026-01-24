@@ -20,6 +20,8 @@ Everything stays on the edge device: data, models, and analytics remain local to
 - **IAQ trend analysis** - Hourly measurements are merged into an in-memory DuckDB table so the LLM can surface trends, aggregates, or outliers.
 - **Visual analytics loop** - Natural language drives automated plot generation; plots are fed back into the LLM for narrative explanations.
 - **Semantic context** - RDF/Turtle knowledge graph (`data/kg.ttl`) stores comfort ranges, display placements, and policies that inform responses and UI badges.
+- **Inline comfort badges** - Data answers automatically surface pervasive-display statuses (for temperature, humidity, pressure, and gas resistance) using KG thresholds.
+- **Live latency telemetry** - Every UI panel reports its last round-trip time (chat, SQL answers, plots, chart Q&A, and KG load) so you can spot bottlenecks while iterating.
 - **Display-ready insights** - `/api/display/cards` produces status cards and ticker strings tuned for ambient or kiosk displays.
 - **Zero cloud dependencies** - No external APIs are required once Ollama is running locally.
 
@@ -79,6 +81,7 @@ Everything stays on the edge device: data, models, and analytics remain local to
 
 - Declares `Location`, `Metric`, `PervasiveDisplay`, `Policy`, and `Dataset` classes along with object properties linking them.
 - Stores recommended comfort ranges (for example, temperature 20-26 deg C, humidity 30-60 percent), dataset provenance, and ambient display placements.
+- Links each location to the core IAQ metrics (temperature, humidity, pressure, gas resistance, IAQ score) to align the UI, kiosk summaries, and KG viewer overlays.
 - `backend/app/services/kg_store.py` wraps RDFLib queries, offering helpers such as `recommended_range()` and `short_context_for()` to inject relevant triples into LLM prompts.
 
 ### Ambient Display Facts
@@ -96,7 +99,7 @@ Everything stays on the edge device: data, models, and analytics remain local to
   - Returns assistant text and the raw Ollama payload to the browser. Errors surface actionable hints (for example, switching to a vision-enabled model).
 
 - **Data exploration (`backend/app/routes/dataqa.py`)**
-  - `POST /api/data/ask`: NL -> DuckDB SQL. Only `SELECT` statements are allowed; safety checks prevent schema-altering commands before execution via `DuckDBRunner.safe_execute`.
+  - `POST /api/data/ask`: NL -> DuckDB SQL. Only `SELECT` statements are allowed; safety checks prevent schema-altering commands before execution via `DuckDBRunner.safe_execute`. The response now includes a `pervasive_status` list that mirrors the kiosk display logic so the UI can surface comfort warnings inline.
   - `POST /api/data/plot`: Parses metric/date/location hints, filters the combined dataframe, overlays comfort bands from the KG, and streams the resulting PNG (base64 encoded) alongside the generated SQL.
   - `POST /api/data/value`: Computes daily means for a metric/date pair, which is handy for quick anomaly detection or threshold checks.
 
@@ -115,7 +118,7 @@ Everything stays on the edge device: data, models, and analytics remain local to
 ## Front-end Experience (`web/`)
 
 - `index.html` arranges four widgets (chat, data Q&A, plot-and-ask, KG viewer) using TailwindCSS for rapid layout and D3.js for interactive knowledge graph visuals.
-- `script.js` wires forms to the API, renders data tables, injects SQL snippets, and supports the "ask about this chart" loop by attaching generated plots as vision inputs to the LLM.
+- `script.js` wires forms to the API, renders data tables, injects SQL snippets, supports the "ask about this chart" loop by attaching generated plots as vision inputs to the LLM, surfaces pervasive display comfort badges beneath query results, and logs per-panel latency metrics.
 - Works as a static file, so open it directly in your browser once the backend is running (CORS is already enabled).
 
 ## Running Locally
